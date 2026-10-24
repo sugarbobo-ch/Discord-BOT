@@ -22,22 +22,15 @@ import {
   getStockPriceTool
 } from './stock'
 import { getStockTrend, type StockTrendSnapshot } from '../stockTrend'
-import {
-  researchRecentStockEvents,
-  type StockResearchResult
-} from './stockResearch'
+import { researchRecentStockEvents, type StockResearchResult } from './stockResearch'
 import { appendGoogleSearchSources } from './searchGrounding'
 import { assessConversationComplexity } from './complexityPlanner'
 import { generateContentWithPolicy } from './thinkingPolicy'
 import { classifyCallerIntent, type CallerIntentAnalysis } from '../conversation'
 import { getUserMemorySetting } from '../db'
-import {
-  formatEvidenceBlocks,
-  validateGroundedResponse,
-  type EvidenceBlock
-} from '../evidence'
+import { formatEvidenceBlocks, validateGroundedResponse, type EvidenceBlock } from '../evidence'
 import { memoryRepository } from '../memoryRepository'
-
+import { measureChatStage } from './latency'
 
 // Cooldown 限制 (毫秒)
 export const USER_CHAT_COOLDOWN = 5000 // !bobo 對話每人冷卻 5 秒
@@ -107,8 +100,7 @@ async function repairGroundedResponse(
 ): Promise<string> {
   const repairParts: any[] = [
     {
-      text:
-        `${systemPrompt}\n\n【回答依據性修正】上一版回答有以下未通過的檢查：${violations.join('；') || '未通過 evidence 檢查'}。請重新回答當前呼叫者的問題；若提及最新價格、收盤價、開盤價等現價數據，必須完全與提供的真實數據對照表相符，不得捏造未驗證之價格，也不要提及這次修正流程。`
+      text: `${systemPrompt}\n\n【回答依據性修正】上一版回答有以下未通過的檢查：${violations.join('；') || '未通過 evidence 檢查'}。請重新回答當前呼叫者的問題；若提及最新價格、收盤價、開盤價等現價數據，必須完全與提供的真實數據對照表相符，不得捏造未驗證之價格，也不要提及這次修正流程。`
     }
   ]
 
@@ -365,9 +357,11 @@ export const chatWithBobo = async (
               ? `\n\n【系統資訊 - 由歷史 K 線確定性計算的走勢指標】\n${trendInfoStrings.join('\n')}\n所有指標都有 asOf 與 sampleSize；只能描述截至該時間的歷史結構，不得把 bullish、bearish 或技術指標寫成未來必然結果。`
               : '\n\n【系統資訊 - 歷史走勢資料不足】\n目前沒有足夠 K 線樣本，請勿自行推測均線、量價、支撐壓力或 RSI。'
             const researchContext = recentStockResearch
-              ? `\n\n【系統資訊 - 近期事件搜尋結果】\n搜尋時間: ${recentStockResearch.searchedAt}\n摘要: ${recentStockResearch.summary}\n來源: ${recentStockResearch.sources
-                  .map(source => `${source.title}: ${source.url}`)
-                  .join('；') || '搜尋服務未回傳可展示來源'}\n近期事件屬搜尋所得 asserted evidence；回答時要區分已確認事實與媒體推測，並使用對應 sourceId 引用，不得把搜尋摘要中的推測升格為事實。`
+              ? `\n\n【系統資訊 - 近期事件搜尋結果】\n搜尋時間: ${recentStockResearch.searchedAt}\n摘要: ${recentStockResearch.summary}\n來源: ${
+                  recentStockResearch.sources
+                    .map(source => `${source.title}: ${source.url}`)
+                    .join('；') || '搜尋服務未回傳可展示來源'
+                }\n近期事件屬搜尋所得 asserted evidence；回答時要區分已確認事實與媒體推測，並使用對應 sourceId 引用，不得把搜尋摘要中的推測升格為事實。`
               : ''
             stockContext = `\n\n【系統資訊 - 當前真實股票數據對照表】\n${stockInfoStrings.join('\n')}\n請「必須且只能」依據上述對照表中提供的真實數據回答使用者的股價與相關詢問。請特別注意：不同的股票代號對應不同的公司/名稱，請勿將 A 公司的股價、漲跌或財務數據誤植給 B 公司，也不要使用資料庫內過時的股價。若資料顯示查詢失敗，請誠實告知使用者查無資料。${trendContext}${researchContext}`
           }
@@ -394,7 +388,7 @@ export const chatWithBobo = async (
           needsMultipleSources: false,
           reasonCategory: 'casual_greeting_fast_path'
         }
-      : await assessConversationComplexity(prompt)
+      : await measureChatStage(userId, 'classification', () => assessConversationComplexity(prompt))
 
   let userDistinctionPrompt = ''
   if (authorName) {
@@ -409,16 +403,17 @@ export const chatWithBobo = async (
     try {
       const memoryQuery = `${callerIntent.intent} ${prompt}`.trim()
       const threadScopedMemory =
-        callerIntent.intent === 'ask_memory' &&
-        /剛才|剛剛|這串|這段|上面|剛提到|剛說/i.test(prompt)
-      const searchRes = await memoryRepository.search(memoryQuery, {
-        scopeUserId: userId,
-        subjectUserId: userId,
-        threadId: threadScopedMemory ? conversationContext?.threadId : undefined,
-        canonicalEntityIds: callerIntent.entityKeys,
-        topK: 8,
-        includeLegacyUser: true
-      })
+        callerIntent.intent === 'ask_memory' && /剛才|剛剛|這串|這段|上面|剛提到|剛說/i.test(prompt)
+      const searchRes = await measureChatStage(userId, 'memory_search', () =>
+        memoryRepository.search(memoryQuery, {
+          scopeUserId: userId,
+          subjectUserId: userId,
+          threadId: threadScopedMemory ? conversationContext?.threadId : undefined,
+          canonicalEntityIds: callerIntent.entityKeys,
+          topK: 8,
+          includeLegacyUser: true
+        })
+      )
       if (searchRes && searchRes.results && searchRes.results.length > 0) {
         userLongTermMemory = searchRes.results
           .map((r: any) => {
@@ -482,16 +477,18 @@ export const chatWithBobo = async (
   }
 
   try {
-    const verifiedEvidenceBlocks: EvidenceBlock[] = lastFetchedStockResults.map((result, index) => ({
-      sourceId: `stock-tool:${result.symbol || index}`,
-      speakerId: 'system',
-      threadId: conversationContext?.threadId || 'thread:current',
-      sourceType: 'official_api',
-      status: 'verified',
-      timestamp: Date.now(),
-      content: `官方行情工具回傳：${JSON.stringify(result)}`,
-      entityKeys: result.symbol ? [`stock:${result.symbol}`] : []
-    }))
+    const verifiedEvidenceBlocks: EvidenceBlock[] = lastFetchedStockResults.map(
+      (result, index) => ({
+        sourceId: `stock-tool:${result.symbol || index}`,
+        speakerId: 'system',
+        threadId: conversationContext?.threadId || 'thread:current',
+        sourceType: 'official_api',
+        status: 'verified',
+        timestamp: Date.now(),
+        content: `官方行情工具回傳：${JSON.stringify(result)}`,
+        entityKeys: result.symbol ? [`stock:${result.symbol}`] : []
+      })
+    )
     const trendEvidenceBlocks: EvidenceBlock[] = lastFetchedStockTrends.map((trend, index) => ({
       sourceId: `stock-trend:${trend.symbol || index}`,
       speakerId: 'system',
@@ -630,15 +627,17 @@ export const chatWithBobo = async (
           }
         }
 
-        response = await generateContentWithPolicy({
-          operation: thinkingOperation,
-          request: {
-            model: MODEL_NAME,
-            contents,
-            config
-          },
-          signals: thinkingSignals
-        })
+        response = await measureChatStage(userId, `generation_${loopCount}`, () =>
+          generateContentWithPolicy({
+            operation: thinkingOperation,
+            request: {
+              model: MODEL_NAME,
+              contents,
+              config
+            },
+            signals: thinkingSignals
+          })
+        )
       } catch (error: any) {
         const hasGoogleSearch = tools.some((t: any) => t.googleSearch)
         if (
@@ -661,15 +660,17 @@ export const chatWithBobo = async (
             }
           }
 
-          response = await generateContentWithPolicy({
-            operation: thinkingOperation,
-            request: {
-              model: MODEL_NAME,
-              contents,
-              config: backupConfig
-            },
-            signals: thinkingSignals
-          })
+          response = await measureChatStage(userId, `generation_${loopCount}_fallback`, () =>
+            generateContentWithPolicy({
+              operation: thinkingOperation,
+              request: {
+                model: MODEL_NAME,
+                contents,
+                config: backupConfig
+              },
+              signals: thinkingSignals
+            })
+          )
         } else {
           throw error
         }
@@ -815,9 +816,7 @@ export const chatWithBobo = async (
     const validationViolations = groundingValidation.violations
     if (validationViolations.length > 0) {
       const fallbackReply = '目前無法用已驗證資料確認這項即時資訊，請稍後再試。'
-      console.warn(
-        `[Evidence Validation] Rejected response: ${validationViolations.join('; ')}`
-      )
+      console.warn(`[Evidence Validation] Rejected response: ${validationViolations.join('; ')}`)
       try {
         const repairedReply = await repairGroundedResponse(
           systemPrompt,

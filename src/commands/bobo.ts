@@ -12,7 +12,7 @@ import {
 } from '../utils/conversation'
 import { recordConversationEvent } from '../utils/conversationStore'
 import type { EvidenceBlock } from '../utils/evidence'
-
+import { measureChatStage } from '../utils/gemini/latency'
 
 /**
  * 檢查 Discord 附件連結是否已過期或無效
@@ -140,12 +140,17 @@ const safeReply = async (msg: Message, content: any): Promise<Message | null> =>
 
       if (isNetworkError && retries > 0) {
         retries--
-        console.warn(`Transient error replying to message ${msg.id} (${err.message}). Retrying in 500ms...`)
+        console.warn(
+          `Transient error replying to message ${msg.id} (${err.message}). Retrying in 500ms...`
+        )
         await new Promise(resolve => setTimeout(resolve, 500))
         continue
       }
 
-      console.warn(`Failed to reply to message ${msg.id}, falling back to channel send:`, err.message)
+      console.warn(
+        `Failed to reply to message ${msg.id}, falling back to channel send:`,
+        err.message
+      )
       try {
         return await (msg.channel as any).send(content)
       } catch (channelErr: any) {
@@ -181,7 +186,9 @@ const safeEdit = async (
 
         if (isNetworkError && retries > 0) {
           retries--
-          console.warn(`Transient error editing status message ${statusMsg.id} (${err.message}). Retrying in 500ms...`)
+          console.warn(
+            `Transient error editing status message ${statusMsg.id} (${err.message}). Retrying in 500ms...`
+          )
           await new Promise(resolve => setTimeout(resolve, 500))
           continue
         }
@@ -208,11 +215,7 @@ const safeReplyContext = async (ctx: CommandContext, content: any): Promise<any>
   }
 }
 
-const safeEditContext = async (
-  statusMsg: any,
-  ctx: CommandContext,
-  content: any
-): Promise<any> => {
+const safeEditContext = async (statusMsg: any, ctx: CommandContext, content: any): Promise<any> => {
   if (ctx.isInteraction) {
     return await ctx.interaction!.editReply(content)
   } else {
@@ -256,11 +259,7 @@ export class BoboCommand implements Command {
     await this.runBoboChat(ctx, prompt, attachment)
   }
 
-  private async runBoboChat(
-    ctx: CommandContext,
-    prompt: string,
-    attachment: any
-  ): Promise<void> {
+  private async runBoboChat(ctx: CommandContext, prompt: string, attachment: any): Promise<void> {
     const message = ctx.message
     const interaction = ctx.interaction
 
@@ -296,7 +295,10 @@ export class BoboCommand implements Command {
           finalPrompt = '請回覆此訊息。'
         }
       } else {
-        await safeReplyContext(ctx, '叫波波幹嘛？後面要加上你想說的話或提供圖片啦！' + BOBO_DIALOGUE_SIGNATURE)
+        await safeReplyContext(
+          ctx,
+          '叫波波幹嘛？後面要加上你想說的話或提供圖片啦！' + BOBO_DIALOGUE_SIGNATURE
+        )
         return
       }
     }
@@ -447,7 +449,9 @@ export class BoboCommand implements Command {
               imagesToDownload.push({ msgId: repliedMsg.id, url: repliedMsgImageUrl })
             }
 
-            const clientUserId = interaction ? interaction.client.user?.id : message!.client.user?.id
+            const clientUserId = interaction
+              ? interaction.client.user?.id
+              : message!.client.user?.id
 
             for (const msg of historyMsgs) {
               if (imagesToDownload.length >= MAX_HISTORY_IMAGES) break
@@ -496,7 +500,7 @@ export class BoboCommand implements Command {
 
                 const msg =
                   historyMsgs.find(m => m.id === item.msgId) ||
-                  (item.msgId === historyTarget.id ? historyTarget : null) as Message | null
+                  ((item.msgId === historyTarget.id ? historyTarget : null) as Message | null)
                 let description = ''
                 if (msg) {
                   const author = msg.member?.displayName || msg.author.username
@@ -680,8 +684,7 @@ export class BoboCommand implements Command {
           {
             sourceId: currentSourceId,
             speakerId: ctx.user.id,
-            threadId:
-              conversationState.routing?.threadId || `thread:${currentSourceId}`,
+            threadId: conversationState.routing?.threadId || `thread:${currentSourceId}`,
             sourceType: 'human_message',
             status: 'asserted',
             timestamp:
@@ -713,70 +716,68 @@ export class BoboCommand implements Command {
         })
       }
 
-      const reply = await chatWithBobo(
-        finalPrompt,
-        ctx.user.id,
-        channelHistoryContext,
-        image,
-        historyImagesPayload,
-        async statusText => {
-          try {
-            if (!statusMessage) {
-              statusMessage = await safeReplyContext(ctx, statusText)
-            } else {
-              statusMessage = await safeEditContext(statusMessage, ctx, statusText)
+      const reply = await measureChatStage(ctx.user.id, 'chat_total', () =>
+        chatWithBobo(
+          finalPrompt,
+          ctx.user.id,
+          channelHistoryContext,
+          image,
+          historyImagesPayload,
+          async statusText => {
+            try {
+              if (!statusMessage) {
+                statusMessage = await safeReplyContext(ctx, statusText)
+              } else {
+                statusMessage = await safeEditContext(statusMessage, ctx, statusText)
+              }
+              if (ctx.channel) {
+                await (ctx.channel as any).sendTyping().catch((err: any) => {
+                  console.error('Failed to send typing indicator after status update:', err.message)
+                })
+              }
+            } catch (msgErr: any) {
+              console.error('Failed to send status update in Discord:', msgErr.message)
             }
-            if (ctx.channel) {
-              await (ctx.channel as any).sendTyping().catch((err: any) => {
-                console.error('Failed to send typing indicator after status update:', err.message)
-              })
-            }
-          } catch (msgErr: any) {
-            console.error('Failed to send status update in Discord:', msgErr.message)
-          }
-        },
-        currentAuthorName,
-        {
-          threadId: conversationRouting?.threadId,
-          intent: callerIntent
-        },
-        evidenceBlocks
+          },
+          currentAuthorName,
+          {
+            threadId: conversationRouting?.threadId,
+            intent: callerIntent
+          },
+          evidenceBlocks
+        )
       )
 
       if (shouldWriteMemoryCandidate(finalPrompt, callerIntent)) {
-        updateMemoryInBackground(
-          ctx.user.id,
-          currentAuthorName,
-          finalPrompt,
-          reply,
-          {
-            kind: 'profile',
-            subjectUserId: ctx.user.id,
-            threadId: conversationRouting?.threadId,
-            canonicalEntityIds: callerIntent.entityKeys,
-            sourceMessageIds: [message?.id || `interaction:${interaction!.id}`],
-            sourceAuthorIds: [ctx.user.id],
-            sourceType: 'human_message',
-            epistemicStatus: 'asserted',
-            confidence: callerIntent.confidence,
-            observedAt: Date.now(),
-            extractorVersion: 'memory-mvp-v1'
-          }
-        ).catch(err => {
+        updateMemoryInBackground(ctx.user.id, currentAuthorName, finalPrompt, reply, {
+          kind: 'profile',
+          subjectUserId: ctx.user.id,
+          threadId: conversationRouting?.threadId,
+          canonicalEntityIds: callerIntent.entityKeys,
+          sourceMessageIds: [message?.id || `interaction:${interaction!.id}`],
+          sourceAuthorIds: [ctx.user.id],
+          sourceType: 'human_message',
+          epistemicStatus: 'asserted',
+          confidence: callerIntent.confidence,
+          observedAt: Date.now(),
+          extractorVersion: 'memory-mvp-v1'
+        }).catch(err => {
           console.error('[Memory Update Background Error]:', err)
         })
       } else {
-        console.log(
-          `[Memory Gate] Skipped non-factual caller intent: ${callerIntent.intent}`
-        )
+        console.log(`[Memory Gate] Skipped non-factual caller intent: ${callerIntent.intent}`)
       }
 
       if (reply.length <= 1900) {
         const signedReply = reply + BOBO_DIALOGUE_SIGNATURE
         if (statusMessage) {
-          await safeEditContext(statusMessage, ctx, signedReply)
+          await measureChatStage(ctx.user.id, 'discord_send', () =>
+            safeEditContext(statusMessage, ctx, signedReply)
+          )
         } else {
-          await safeReplyContext(ctx, signedReply)
+          await measureChatStage(ctx.user.id, 'discord_send', () =>
+            safeReplyContext(ctx, signedReply)
+          )
         }
       } else {
         const CHUNK_SIZE = 1900
@@ -793,9 +794,8 @@ export class BoboCommand implements Command {
           } else {
             firstMsg = await safeReplyContext(ctx, chunks[0])
           }
-          const targetChannel = (firstMsg && 'channel' in firstMsg && firstMsg.channel)
-            ? firstMsg.channel
-            : ctx.channel
+          const targetChannel =
+            firstMsg && 'channel' in firstMsg && firstMsg.channel ? firstMsg.channel : ctx.channel
           if (targetChannel && typeof (targetChannel as any).send === 'function') {
             for (let i = 1; i < chunks.length; i++) {
               await (targetChannel as any).send(chunks[i]).catch((err: any) => {

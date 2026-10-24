@@ -34,7 +34,8 @@ export interface PolicyGenerationRequest {
 }
 
 const defaultRuntime: PolicyGenerationRuntime = {
-  generate: request => executeGenAI(ai => ai.models.generateContent(request))
+  generate: request =>
+    executeGenAI(ai => ai.models.generateContent(request), request.config?.abortSignal)
 }
 
 export function decideThinking(

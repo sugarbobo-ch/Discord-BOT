@@ -140,7 +140,11 @@ export const getAiClient = (apiKey?: string): GoogleGenAI => {
 /**
  * Executes a Gemini API function with key rotation and retries when rate limits or quotas are hit.
  */
-export const executeGenAI = async <T>(fn: (ai: GoogleGenAI) => Promise<T>): Promise<T> => {
+export const executeGenAI = async <T>(
+  fn: (ai: GoogleGenAI) => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> => {
+  signal?.throwIfAborted()
   const keys = getApiKeys()
   if (keys.length === 0) {
     throw new Error('Gemini API key is not configured.')
@@ -177,9 +181,12 @@ export const executeGenAI = async <T>(fn: (ai: GoogleGenAI) => Promise<T>): Prom
       triedKeys.add(key)
 
       try {
+        signal?.throwIfAborted()
         const ai = getAiClient(key)
         return await fn(ai)
       } catch (error: any) {
+        // A planner deadline is local cancellation, not an upstream key failure.
+        signal?.throwIfAborted()
         lastError = error
         const errorSignals = collectErrorSignals(error)
         const statusSignal = errorSignals.find(

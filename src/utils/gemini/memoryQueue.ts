@@ -4,11 +4,7 @@ import {
   MemoryOperationError,
   type MemoryErrorCategory
 } from './mem0'
-import {
-  buildMemoryMetadata,
-  memoryRepository,
-  type MemoryProvenance
-} from '../memoryRepository'
+import { buildMemoryMetadata, memoryRepository, type MemoryProvenance } from '../memoryRepository'
 
 export const MEMORY_WRITE_MIN_INTERVAL_MS = 15_000
 export const MEMORY_WRITE_MAX_DURATION_MS = 15 * 60 * 1000
@@ -95,6 +91,7 @@ function createDefaultOperation(): MemoryWriteOperation {
       })
     }
     return executeMemoryOp(memory => memory.add(dialogueContext, addOptions), {
+      cooldownScope: 'background',
       maxAttempts: context.maxAttempts,
       deadlineAt: context.deadlineAt,
       beforeAttempt: hooks.beforeAttempt,
@@ -137,7 +134,8 @@ export class MemoryWriteQueue {
     this.maxAttempts = Math.max(1, options.maxAttempts ?? MEMORY_WRITE_MAX_ATTEMPTS)
     this.maxQueueSize = Math.max(1, options.maxQueueSize ?? MEMORY_WRITE_MAX_QUEUE_SIZE)
     this.now = options.now || (() => Date.now())
-    this.sleep = options.sleep || ((delayMs: number) => new Promise(resolve => setTimeout(resolve, delayMs)))
+    this.sleep =
+      options.sleep || ((delayMs: number) => new Promise(resolve => setTimeout(resolve, delayMs)))
     this.startedAt = this.now()
   }
 
@@ -204,7 +202,12 @@ export class MemoryWriteQueue {
 
     try {
       if (startedAt >= deadlineAt) {
-        const outcome = this.createFailureOutcome(queued.job, queued.enqueuedAt, 'expired', startedAt)
+        const outcome = this.createFailureOutcome(
+          queued.job,
+          queued.enqueuedAt,
+          'expired',
+          startedAt
+        )
         this.counters.permanent_failure++
         queued.resolve(outcome)
         this.logOutcome(queued.job, outcome)

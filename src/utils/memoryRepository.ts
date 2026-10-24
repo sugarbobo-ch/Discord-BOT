@@ -1,5 +1,8 @@
 import { getDb } from './db'
-import { executeMemoryOp } from './gemini/mem0'
+import { executeMemoryOp, type ExecuteMemoryOpOptions } from './gemini/mem0'
+import { withTimeout } from './gemini/latency'
+
+export const MEMORY_SEARCH_TIMEOUT_MS = 2_500
 
 export type MemoryKind = 'episode' | 'profile' | 'claim' | 'verified_fact'
 export type MemorySourceType = 'human_message' | 'official_api' | 'moderator_confirmed'
@@ -76,7 +79,7 @@ export interface MemoryAddResponse {
 
 export interface MemoryRepositoryOptions {
   memoryFactory?: () => any
-  execute?: <T>(fn: (memory: any) => Promise<T>) => Promise<T>
+  execute?: <T>(fn: (memory: any) => Promise<T>, options?: ExecuteMemoryOpOptions) => Promise<T>
   database?: any
   now?: () => number
 }
@@ -333,7 +336,10 @@ function retrievalScore(
 
 export class MemoryRepository {
   private readonly memoryFactory?: () => any
-  private readonly execute: <T>(fn: (memory: any) => Promise<T>) => Promise<T>
+  private readonly execute: <T>(
+    fn: (memory: any) => Promise<T>,
+    options?: ExecuteMemoryOpOptions
+  ) => Promise<T>
   private readonly database?: any
   private readonly now: () => number
 
@@ -341,8 +347,9 @@ export class MemoryRepository {
     this.memoryFactory = options.memoryFactory
     this.execute =
       options.execute ||
-      ((fn: (memory: any) => Promise<any>) =>
+      ((fn: (memory: any) => Promise<any>, operationOptions?: ExecuteMemoryOpOptions) =>
         executeMemoryOp(fn, {
+          ...operationOptions,
           memoryFactory: this.memoryFactory ? () => this.memoryFactory!() : undefined
         }))
     this.database = options.database
@@ -471,27 +478,36 @@ export class MemoryRepository {
       Object.keys(primaryFilters).some(key => key !== 'user_id') &&
       !options.threadId
 
-    const rawItems = await this.execute<any[]>(async memory => {
-      const primary = await memory.search(normalizedQuery, {
-        filters: primaryFilters,
-        topK: internalTopK
-      })
-      const primaryResults = Array.isArray(primary?.results) ? primary.results : []
-      if (!needsLegacyFallback) return primaryResults
+    const deadlineAt = Date.now() + MEMORY_SEARCH_TIMEOUT_MS
+    const rawItems = await withTimeout(
+      () =>
+        this.execute<any[]>(
+          async memory => {
+            const primary = await memory.search(normalizedQuery, {
+              filters: primaryFilters,
+              topK: internalTopK
+            })
+            const primaryResults = Array.isArray(primary?.results) ? primary.results : []
+            if (!needsLegacyFallback) return primaryResults
+            if (Date.now() >= deadlineAt) throw new Error('Memory search deadline exceeded.')
 
-      const legacyScope = await memory.search(normalizedQuery, {
-        filters: { user_id: options.scopeUserId },
-        topK: internalTopK
-      })
-      const merged = new Map<string, any>()
-      for (const item of [
-        ...primaryResults,
-        ...(Array.isArray(legacyScope?.results) ? legacyScope.results : [])
-      ]) {
-        if (item?.id) merged.set(String(item.id), item)
-      }
-      return Array.from(merged.values())
-    })
+            const legacyScope = await memory.search(normalizedQuery, {
+              filters: { user_id: options.scopeUserId },
+              topK: internalTopK
+            })
+            const merged = new Map<string, any>()
+            for (const item of [
+              ...primaryResults,
+              ...(Array.isArray(legacyScope?.results) ? legacyScope.results : [])
+            ]) {
+              if (item?.id) merged.set(String(item.id), item)
+            }
+            return Array.from(merged.values())
+          },
+          { cooldownScope: 'search', maxAttempts: 1, deadlineAt }
+        ),
+      MEMORY_SEARCH_TIMEOUT_MS
+    )
 
     if (!Array.isArray(rawItems) || rawItems.length === 0) return { results: [] }
     const ids = rawItems

@@ -1,5 +1,5 @@
 import path from 'path'
-import { getApiKey, getApiKeys } from './core'
+import { getApiKey, getApiKeys, type ApiKeyInfo } from './core'
 
 // Mock optional modules to prevent require errors during top-level imports in mem0ai
 const mockModule = () => {
@@ -21,7 +21,9 @@ const mockModule = () => {
     '@langchain'
   ]
   Module.prototype.require = function (this: any, requestPath: string) {
-    if (ignoredPrefixes.some(prefix => requestPath === prefix || requestPath.startsWith(prefix + '/'))) {
+    if (
+      ignoredPrefixes.some(prefix => requestPath === prefix || requestPath.startsWith(prefix + '/'))
+    ) {
       return {}
     }
     return originalRequire.apply(this, arguments)
@@ -42,7 +44,8 @@ const { Memory } = require(mem0OssPath)
 export function getMemory(apiKeyOverride?: string): any {
   const apiKey = apiKeyOverride || getApiKey()
   return new Memory({
-    customInstructions: 'Please write all extracted memories in Traditional Chinese (繁體中文). 所有提取的記憶都必須使用繁體中文（台灣語境，例如「大冰奶」、「三色豆」、「股票大賠」等）記錄，不要使用英文或簡體中文。',
+    customInstructions:
+      'Please write all extracted memories in Traditional Chinese (繁體中文). 所有提取的記憶都必須使用繁體中文（台灣語境，例如「大冰奶」、「三色豆」、「股票大賠」等）記錄，不要使用英文或簡體中文。',
     embedder: {
       provider: 'google',
       config: {
@@ -97,6 +100,8 @@ export class MemoryOperationError extends Error {
 }
 
 export interface ExecuteMemoryOpOptions {
+  /** Keep extraction/search failures separate from foreground generation. */
+  cooldownScope?: 'background' | 'search'
   /** Dependency injection seam for deterministic tests; production defaults to getMemory. */
   memoryFactory?: (apiKey: string) => any
   sleep?: (delayMs: number) => Promise<void>
@@ -110,6 +115,10 @@ export interface ExecuteMemoryOpOptions {
 
 const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000
 const DEFAULT_TRANSIENT_RETRY_MS = 120_000
+const scopedCooldowns = {
+  background: new Map<string, ApiKeyInfo>(),
+  search: new Map<string, ApiKeyInfo>()
+}
 
 function collectErrorSignals(error: unknown): unknown[] {
   const signals: unknown[] = []
@@ -188,11 +197,14 @@ export function classifyMemoryError(error: unknown): MemoryOperationError {
     })
   }
   if (isAuth) {
-    return new MemoryOperationError('Mem0 operation was rejected by authentication or permissions.', {
-      category: 'auth',
-      status,
-      cause: error
-    })
+    return new MemoryOperationError(
+      'Mem0 operation was rejected by authentication or permissions.',
+      {
+        category: 'auth',
+        status,
+        cause: error
+      }
+    )
   }
   if (isTransient) {
     return new MemoryOperationError('Mem0 operation failed temporarily.', {
@@ -217,7 +229,18 @@ export async function executeMemoryOp<T>(
   fn: (memory: any) => Promise<T>,
   options: ExecuteMemoryOpOptions = {}
 ): Promise<T> {
-  const keys = getApiKeys()
+  const configuredKeys = getApiKeys()
+  const scope = options.cooldownScope && scopedCooldowns[options.cooldownScope]
+  const keys = scope
+    ? configuredKeys.map(({ key }) => {
+        let info = scope.get(key)
+        if (!info) {
+          info = { key, cooldownUntil: 0 }
+          scope.set(key, info)
+        }
+        return info
+      })
+    : configuredKeys
   if (keys.length === 0) {
     throw new MemoryOperationError('Gemini API key is not configured.', {
       category: 'permanent'
@@ -225,7 +248,9 @@ export async function executeMemoryOp<T>(
   }
 
   const now = options.now || (() => Date.now())
-  const sleep = options.sleep || ((delayMs: number) => new Promise<void>(resolve => setTimeout(resolve, delayMs)))
+  const sleep =
+    options.sleep ||
+    ((delayMs: number) => new Promise<void>(resolve => setTimeout(resolve, delayMs)))
   const maxAttempts = Math.max(1, options.maxAttempts ?? 4)
   const memoryFactory = options.memoryFactory || getMemory
   const triedKeys = new Set<string>()
