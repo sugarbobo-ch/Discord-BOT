@@ -1,3 +1,5 @@
+import { providerKey } from './providerKeys'
+import { generateText, plainTextParts, type TextMode } from './textModels'
 import { ThinkingLevel } from '@google/genai'
 import { executeGenAI, MODEL_NAME } from './core'
 
@@ -30,6 +32,7 @@ export interface PolicyGenerationRuntime {
 export interface PolicyGenerationRequest {
   operation: ThinkingOperation
   request: any
+  textMode?: TextMode
   signals?: ThinkingSignals
 }
 
@@ -102,8 +105,14 @@ export async function generateContentWithPolicy(
   console.log(
     `[Thinking Policy] operation=${input.operation} level=${decision.level} reason=${decision.reason}`
   )
+  const request = withThinkingLevel(input.request, decision.level)
+  if (runtime === defaultRuntime && input.operation === 'conversation' && input.textMode) {
+    const parts = plainTextParts(request)
+    const key = parts && providerKey('GROQ_API_KEY')
+    if (parts && key) return generateText(input.textMode, request, parts, key)
+  }
   try {
-    return await runtime.generate(withThinkingLevel(input.request, decision.level))
+    return await runtime.generate(request)
   } catch (error: any) {
     if (decision.level !== ThinkingLevel.HIGH || !canFallbackFromHigh(error)) throw error
     console.warn(

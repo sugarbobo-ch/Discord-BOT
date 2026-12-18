@@ -4,6 +4,8 @@
  * belong to the current conversational thread.
  */
 
+import { COMMON_STOCK_MAP, NICKNAME_MAP, taiwanStockMap } from './stock'
+
 export interface ConversationMessage {
   id: string
   authorId: string
@@ -56,6 +58,7 @@ export type DialogueAct =
 export type CallerIntent =
   | 'ask_stock_fact'
   | 'ask_analysis'
+  | 'current_events'
   | 'ask_memory'
   | 'correct_bot'
   | 'casual_chat'
@@ -154,13 +157,100 @@ const NON_ENTITY_TICKERS = new Set([
   'TWO'
 ])
 
-const CORRECTION_PATTERN = /不是|不對|錯了|搞錯|更正|糾正|修正|應該是|記錯|講錯|弄錯|不要把|別把/i
+const CORRECTION_PATTERN =
+  /(?<!是)不是|不對|錯了|搞錯|更正|糾正|修正|應該是|記錯|講錯|弄錯|不要把|別把/i
 const MEMORY_PATTERN = /記憶|記得|忘記|忘了|我的紀錄|我的記錄|之前跟你說|你還記得|回憶/i
-const STOCK_FACT_PATTERN = /股價|行情|代號|代碼|收盤|開盤|現價|報價|價格|多少|最新/i
 const STOCK_ANALYSIS_PATTERN =
-  /分析|目標價|前景|展望|會漲|會跌|買|賣|進場|退場|停損|停利|合理價|爆發|成長|怎麼看/i
-const STOCK_CONTEXT_PATTERN = /股票|股價|個股|行情|台股|美股|持股|成本|買在|漲停|跌停|法說|財報|公司|科技|ETF|ADR/i
-const KNOWN_STOCK_NAME_PATTERN = /台積|聯發|欣興|美光|輝達|仁寶|蘋果|鴻海|緯穎|群創|聯電|日月光|南亞科/i
+  /分析|走勢|趨勢|目標價|前景|展望|會漲|會跌|買|賣|進場|退場|停損|停利|合理價|爆發|成長|怎麼看/i
+const FINANCIAL_CONTEXT =
+  /股票|股價|個股|台股|美股|持股|買在|漲停|跌停|法說|財報|目標價|開盤|收盤|融資|融券|除權息|填息|投顧|套牢|做多|做空|軋空|加權指數|大盤指數|\b(?:ETF|ADR|stock|ticker)\b/i
+const STOCK_ACTION =
+  /走勢|行情|現價|報價|前景|投資|進場|退場|加碼|減碼|停利|停損|獲利|看多|看空|漲|跌|買|賣|分析|多少錢|怎麼看/
+const TRANSFORM =
+  /^(?:波波[，, ]*)?(?:請|麻煩)?(?:幫我|給我)?(?:翻譯|翻成|改寫|潤飾|校對|把.+(?:翻成|翻譯|改寫|譯成)|寫一[篇首段封])|^(?:translate|rewrite|proofread)\b/i
+const NEWS = /新聞|快訊|頭條|新消息|時事|公告|最新財報|最近財報/
+const SEARCH_REQUEST = /(?:幫我|請|麻煩)(?:上網)?查(?:一下)?|事實查核|(?:上網|網路|連網)(?:查|搜|找)|查證|搜尋/
+const LIVE_FACT = [
+  NEWS, SEARCH_REQUEST,
+  /最新|即時|實時|剛發生|現任|總統是誰|市長是誰|新版本|新角色|改版|即將上映|開賣/,
+  /停電|颱風假|空氣品質|天氣(?!真的|真|很|好好)|會下雨|紫外線指數|氣溫|地震速報|停班停課|停駛|路況|災情/,
+  /現價|匯率|油價|幣價|比分|戰況|賽果|誰贏|新賽季|賽況|賽程|戰績|幾比幾|幾點開打/,
+  /\b(?:latest|current|news|today|weather|live score)\b/i
+]
+const RECENT =
+  /今天|今日|明天|昨天|昨晚|今晚|現在|目前|剛剛|剛才|最近|近期|這[週周個月]|本週|今年|這幾天|近況/
+const SOCIAL =
+  /(?:你|我|大家)(?:剛才|剛剛)(?:看到|看見|說|講|問|聊)|吃飽|吃了沒|在幹嘛|在做什麼|過得怎|心情|你好嗎|陪我聊|你忙|你在嗎|我喜歡|我覺得|天氣(?:真的|真|很|好好)/
+const NO_SEARCH = /(?:不要|不用|別|禁止)(?:再)?(?:上網|連網|搜尋|查網路)|do not search/i
+
+function hasStockContext(text: string, entityKeys: string[]): boolean {
+  if (FINANCIAL_CONTEXT.test(text)) return true
+  const subject = text
+    .replace(/^(波波|bobo)\s*[,，:：]?\s*/i, '')
+    .replace(/(?<![買賣多空砍])\s*[,，]?\s*(波波|bobo)[?？!！.。]*$/i, '')
+  if (!subject || /手機|平板|筆電|iPhone|航班|機票|水果|食譜|糕點/i.test(subject)) return false
+  if (Object.hasOwn(taiwanStockMap, subject) || Object.hasOwn(COMMON_STOCK_MAP, subject))
+    return true
+  const ticker = entityKeys.some(
+    key =>
+      key.startsWith('stock:') &&
+      !/^(?:NBA|MLB|NHL|NFL|LOL|GPT|CPU|GPU|USD|TWD|JPY|EUR|BTC|ETH|UFC|FIFA|FGO|CSGO)$/.test(
+        key.slice(6)
+      )
+  )
+  const named = /台積|聯發|仁寶|鴻海|緯穎|群創|聯電|日月光|南亞科|緯創|華邦電|欣興|美光|輝達/.test(
+    subject
+  )
+  if ((ticker || named) && /代號|代碼|價格|多少|風險|合理價|展望/.test(subject)) return true
+  if (named && /行情|報價|多少|幾塊/.test(subject)) return true
+  if (!STOCK_ACTION.test(subject)) return false
+  if (ticker || named) return true
+  const upper = subject.toUpperCase()
+  return [COMMON_STOCK_MAP, NICKNAME_MAP, taiwanStockMap].some(map =>
+    Object.keys(map).some(name => name.length >= 2 && upper.includes(name.toUpperCase()))
+  )
+}
+
+export function isStockIntent(intent: CallerIntent): boolean {
+  return intent === 'ask_stock_fact' || intent === 'ask_analysis'
+}
+
+export function chatRoute(prompt: string, analysis: CallerIntentAnalysis) {
+  const stock = isStockIntent(analysis.intent)
+  const current = analysis.intent === 'current_events'
+  const transform = TRANSFORM.test(prompt.trim())
+  const memory =
+    analysis.intent === 'ask_memory' ||
+    (!current && !transform && /我的偏好|依照我|根據我|之前我|我之前|我的持股/.test(prompt))
+  const plan =
+    !stock &&
+    !current &&
+    !memory &&
+    !transform &&
+    (prompt.length > 180 ||
+      /比較|分析|權衡|推理|推導|評估|優缺點|證據|差異|詳細說明|規劃/.test(prompt))
+  const images =
+    /圖片|照片|截圖|這張|那張|圖中|這圖|圖裡|上圖|附圖|看圖|\b(?:image|photo|screenshot|picture)\b/i.test(
+      prompt
+    )
+  const followUp =
+    /這個|那個|這樣|那樣|這件|那件|這是|那是|剛才|剛剛|前面|上面|之前|剛說|他|她|它|那麼|^那|繼續|再說|剛提|上次|剛提到|怎麼辦|為什麼[？?]?$|真的嗎|一樣|上一|剛那|剛的|這段|那段|這句|那句|翻譯一下|^(?:翻譯|改寫|翻成.+?文)[？?！!。]*$/.test(
+      prompt
+    )
+  return {
+    stock,
+    current,
+    plan,
+    memory,
+    images,
+    searchAllowed: !NO_SEARCH.test(prompt),
+    fast: !plan && !memory && !images && analysis.intent === 'casual_chat',
+    writeMemory:
+      !transform && (stock || (analysis.dialogueAct === 'statement' && /我|本人/.test(prompt))),
+    history: followUp || images || memory || stock || plan || analysis.intent === 'correct_bot'
+  }
+}
+
 const REQUEST_PATTERN = /幫我|請問|請|查一下|找一下|算一下|告訴我|能不能|可以幫/i
 const AGREEMENT_PATTERN =
   /^(?:好|對|對啊|沒錯|同意|可以|行|嗯|恩|算|了解|收到|笑死|哈哈)[！!。．.、，, ]*$/i
@@ -271,15 +361,21 @@ export function classifyCallerIntent(
     }
   }
 
-  const isCorrection = CORRECTION_PATTERN.test(normalized)
-  const isMemoryQuestion = MEMORY_PATTERN.test(normalized)
-  const hasStockSignal =
-    entityKeys.some(key => key.startsWith('stock:')) ||
-    STOCK_CONTEXT_PATTERN.test(normalized) ||
-    KNOWN_STOCK_NAME_PATTERN.test(normalized) ||
-    (STOCK_ANALYSIS_PATTERN.test(normalized) && /\d{2,}/.test(normalized))
-  const isStockFact = hasStockSignal && STOCK_FACT_PATTERN.test(normalized)
-  const isStockAnalysis = hasStockSignal && STOCK_ANALYSIS_PATTERN.test(normalized)
+  const transform = TRANSFORM.test(normalized)
+  const live = LIVE_FACT.some(pattern => pattern.test(normalized))
+  const isCorrection = !transform && !live && CORRECTION_PATTERN.test(normalized)
+  const isMemoryQuestion = !transform && MEMORY_PATTERN.test(normalized)
+  const news = NEWS.test(normalized)
+  const isStockFact = !transform && !news && hasStockContext(normalized, entityKeys)
+  const isStockAnalysis = isStockFact && STOCK_ANALYSIS_PATTERN.test(normalized)
+  const current =
+    !transform &&
+    (live ||
+      (RECENT.test(normalized) &&
+        !SOCIAL.test(normalized) &&
+        /誰|什麼|幾度|多少|如何|怎樣|怎麼|哪|有沒有|嗎|地震|颱風|賽事|發生|更新|版本|消息|進展|情況|價格|天氣|新遊戲|上映|結果|動態|[?？]/.test(
+          normalized
+        )))
   const isQuestion =
     /[?？]/.test(normalized) ||
     /(?:嗎|什麼|怎麼|如何|哪裡|是否|能不能|可不可以|多少|為什麼)/i.test(normalized)
@@ -305,6 +401,10 @@ export function classifyCallerIntent(
     dialogueAct = isRequest ? 'request_action' : 'question'
     intent = 'ask_stock_fact'
     confidence = 0.93
+  } else if (current) {
+    dialogueAct = isRequest ? 'request_action' : 'question'
+    intent = 'current_events'
+    confidence = 0.9
   } else if (isRequest) {
     dialogueAct = 'request_action'
     confidence = 0.84
@@ -324,7 +424,7 @@ export function classifyCallerIntent(
     dialogueAct,
     intent,
     entityKeys,
-    needsExternalFact: intent === 'ask_stock_fact' || intent === 'ask_analysis',
+    needsExternalFact: isStockIntent(intent) || intent === 'current_events',
     confidence
   }
 }

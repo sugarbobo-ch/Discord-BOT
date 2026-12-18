@@ -1,13 +1,8 @@
 import { Type } from '@google/genai'
 import { getResponseText, getApiKey, MODEL_NAME } from './core'
 import { generateContentWithPolicy } from './thinkingPolicy'
-import {
-  COMMON_STOCK_MAP,
-  getStockSlogan,
-  getTaiwanStockName,
-  taiwanStockMap,
-  NICKNAME_MAP
-} from '../stock'
+import { getStockSlogan, getTaiwanStockName } from '../stock'
+import { classifyCallerIntent, isStockIntent } from '../conversation'
 
 export const getStockPriceTool = {
   functionDeclarations: [
@@ -173,136 +168,7 @@ export const searchStockTickerWithAI = async (query: string): Promise<string | n
  * 判斷使用者輸入是否可能與股票有關，避免誤觸 AI 股票分析流程而導致漫長等待
  */
 export function isPotentialStockQuery(prompt: string): boolean {
-  let normalized = prompt.trim().toLowerCase()
-  if (!normalized) return false
-
-  // 1. 移除句首作為機器人稱呼/召喚詞的「波波」或「bobo」
-  normalized = normalized.replace(/^(波波|bobo)\s*[,，:：]?\s*/gi, '')
-  // 2. 移除句尾作為機器人稱呼/召喚詞的「波波」或「bobo」，排除前面緊鄰買/賣/多/空/砍等動作詞的情況
-  normalized = normalized.replace(/(?<![買賣多空砍])\s*[,，]?\s*(波波|bobo)[?？!！.。]*$/gi, '')
-
-  if (!normalized) return false
-
-  // 1. 強烈股票特徵詞 (直接觸發)
-  const STRONG_STOCK_KEYWORDS = [
-    '股價',
-    '股票',
-    '行情',
-    '個股',
-    '收盤',
-    '開盤',
-    '指數',
-    '台股',
-    '美股',
-    '目標價',
-    '停損',
-    '套牢',
-    '波段',
-    '糕點',
-    '投顧',
-    '分析師',
-    '法說會',
-    '開高',
-    '開低',
-    '走高',
-    '走低',
-    '跌停',
-    '漲停',
-    '除權息',
-    '填息',
-    '貼息',
-    '融資',
-    '融券',
-    '借券',
-    '做多',
-    '做空',
-    '放空',
-    '補空',
-    '軋空',
-    '上漲',
-    '下跌',
-    '漲',
-    '跌',
-    'stock',
-    'ticker'
-  ]
-  if (STRONG_STOCK_KEYWORDS.some(kw => normalized.includes(kw))) {
-    return true
-  }
-
-  // 2. 如果包含有順口溜的特定標的，直接觸發
-  const SLOGAN_KEYWORDS = [
-    '群創',
-    '緯創',
-    '微星',
-    '鴻海',
-    '友達',
-    '彩晶',
-    '高端',
-    '技嘉',
-    '緯穎',
-    '陽明',
-    '長榮',
-    '萬海',
-    '星宇',
-    '金寶',
-    '華邦電',
-    '士電',
-    '南亞科'
-  ]
-  if (SLOGAN_KEYWORDS.some(k => normalized.includes(k))) {
-    return true
-  }
-
-  // 3. 4-6 位數純數字且完全匹配已知的股票代碼，直接觸發
-  if (
-    /^\d{4,6}$/.test(normalized) &&
-    (taiwanStockMap[normalized] || COMMON_STOCK_MAP[normalized])
-  ) {
-    return true
-  }
-
-  // 4. 檢查是否包含股票標的 (4-6 位數純數字，或是對照表中的名字/暱稱)
-  const hasStockTarget =
-    /\b\d{4,6}\b/.test(normalized) ||
-    Object.keys(taiwanStockMap).some(
-      key => key.length >= 2 && normalized.includes(key.toLowerCase())
-    ) ||
-    Object.keys(NICKNAME_MAP).some(
-      key => key.length >= 2 && normalized.includes(key.toLowerCase())
-    ) ||
-    Object.keys(COMMON_STOCK_MAP).some(
-      key => key.length >= 2 && normalized.includes(key.toLowerCase())
-    )
-
-  if (hasStockTarget) {
-    // 如果有標的，且有動作或股票相關脈絡詞，則觸發
-    const STOCK_ACTION_WORDS = [
-      '買',
-      '賣',
-      '多',
-      '空',
-      '前景',
-      '投資',
-      '分析',
-      '砍',
-      '避險',
-      '進場',
-      '退場',
-      '成本',
-      '加碼',
-      '減碼',
-      '停利',
-      '獲利',
-      '套',
-      '糕'
-    ]
-    if (STOCK_ACTION_WORDS.some(word => normalized.includes(word))) {
-      return true
-    }
-  }
-
-  return false
+  return isStockIntent(classifyCallerIntent(prompt).intent)
 }
 
 /**

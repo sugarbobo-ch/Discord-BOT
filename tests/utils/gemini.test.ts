@@ -25,7 +25,9 @@ import {
 import { getStockTrend } from '../../src/utils/stockTrend'
 import { researchRecentStockEvents } from '../../src/utils/gemini/stockResearch'
 import { assessConversationComplexity } from '../../src/utils/gemini/complexityPlanner'
+import { classifyCallerIntent } from '../../src/utils/conversation'
 import { memoryRepository } from '../../src/utils/memoryRepository'
+import axios from 'axios'
 import yahooFinance from 'yahoo-finance2'
 import auth from '../../config/auth.json'
 
@@ -87,6 +89,8 @@ const memorySearchSpy = vi.spyOn(memoryRepository, 'search')
 describe('Gemini Utility Tests', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    vi.stubEnv('TAVILY_API_KEY', undefined)
+    vi.stubEnv('GROQ_API_KEY', undefined)
     process.env.GEMINI_API_KEY = 'test_key'
     vi.mocked(searchStockTickerWithYahoo).mockResolvedValue(null)
     vi.mocked(getStockTrend).mockResolvedValue(null)
@@ -103,6 +107,116 @@ describe('Gemini Utility Tests', () => {
     chatCooldownMap.clear()
     clearStockCache()
     memorySearchSpy.mockResolvedValue({ results: [] })
+  })
+
+  afterEach(() => vi.unstubAllEnvs())
+
+  test.each([
+    '我跌倒了',
+    '台北有什麼好吃的糕點',
+    '想放空一下',
+    '今天紫外線指數多少',
+    '蘋果最新手機'
+  ])('does not send %s to stock tools', prompt => {
+    expect(isPotentialStockQuery(prompt)).toBe(false)
+    expect(classifyCallerIntent(prompt).intent).not.toMatch(/^ask_(stock_fact|analysis)$/)
+  })
+
+  test.each([
+    '今天有什麼新聞',
+    '台北現在會下雨嗎',
+    '幫我查最新的 Discord 更新',
+    '今天誰贏了？',
+    '蘋果最新手機',
+    '今天紫外線指數多少',
+    '現在美國總統是誰',
+    '最近有什麼新遊戲',
+    '今天是不是有地震'
+  ])('requires live evidence for %s', prompt => {
+    expect(classifyCallerIntent(prompt)).toMatchObject({
+      intent: 'current_events',
+      needsExternalFact: true
+    })
+  })
+
+  test.each(['幫我翻譯「今天有什麼新聞」成英文', '請用一句話解釋為什麼天空是藍色', '今天吃飽了嗎'])(
+    'answers %s in one minimal generation without lookup',
+    async prompt => {
+      mockGenerateContent.mockResolvedValue({
+        candidates: [{ content: { parts: [{ text: '短答' }] } }]
+      })
+      expect(await chatWithBobo(prompt, prompt)).toBe('短答')
+      expect(assessConversationComplexity).not.toHaveBeenCalled()
+      expect(memorySearchSpy).not.toHaveBeenCalled()
+      expect(mockGenerateContent).toHaveBeenCalledTimes(1)
+      const config = mockGenerateContent.mock.calls[0][0].config
+      expect(config.tools ?? []).toEqual([])
+      expect(config.thinkingConfig.thinkingLevel).toBe('MINIMAL')
+    }
+  )
+
+  test.each([
+    ['你好', 'openai/gpt-oss-20b'],
+    ['為什麼天空是藍色？', 'qwen/qwen3.8-27b']
+  ])('sends %s to the preferred text provider', async (prompt, model) => {
+    vi.stubEnv('GROQ_API_KEY', 'mock')
+    vi.mocked(axios.post).mockResolvedValue({ data: { choices: [{ message: { content: '回答' } }] } })
+    expect(await chatWithBobo(prompt, 'groq_' + model)).toBe('回答')
+    expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({ model })
+    expect(mockGenerateContent).not.toHaveBeenCalled()
+  })
+
+  test('shares one Tavily result set across Groq failover and keeps citations', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'mock')
+    vi.stubEnv('TAVILY_API_KEY', 'mock')
+    vi.mocked(axios.post)
+      .mockResolvedValueOnce({ data: { results: [{ url: 'https://example.org/event', content: '甲隊贏了' }] } })
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce({ data: { choices: [{ message: { content: '甲隊贏了 [1]' } }] } })
+    const reply = await chatWithBobo('甲隊今天的比分', 'groq_tavily')
+    expect(reply).toContain('https://example.org/event')
+    expect(vi.mocked(axios.post).mock.calls.map(([url]) => new URL(url).hostname))
+      .toEqual(['api.tavily.com', 'api.groq.com', 'api.groq.com'])
+    expect(mockGenerateContent).not.toHaveBeenCalled()
+  })
+
+  test('asks which match instead of guessing without context', async () => {
+    expect(await chatWithBobo('今天誰贏了？', 'ambiguous')).toContain('哪一場')
+    expect(mockGenerateContent).not.toHaveBeenCalled()
+  })
+
+  test('respects opt-out without claiming live facts', async () => {
+    expect(await chatWithBobo('不要上網，今天有什麼新聞？', 'opt_out')).toContain('無法確認')
+    expect(mockGenerateContent).not.toHaveBeenCalled()
+  })
+
+  test('keeps personal memory on explicit recall', async () => {
+    mockGenerateContent.mockResolvedValue({
+      candidates: [{ content: { parts: [{ text: '你喜歡貓' }] } }]
+    })
+    await chatWithBobo('你記得我喜歡什麼嗎？', 'recall')
+    expect(memorySearchSpy).toHaveBeenCalledOnce()
+    expect(assessConversationComplexity).not.toHaveBeenCalled()
+  })
+
+  test('rejects a confident answer with no retrieved sources', async () => {
+    mockGenerateContent.mockResolvedValue({
+      candidates: [{ content: { parts: [{ text: '甲隊以 99 比 0 贏了' }] } }]
+    })
+    const reply = await chatWithBobo('今天甲隊比分多少', 'no_evidence')
+    expect(reply).toContain('無法確認')
+    expect(reply).not.toContain('99')
+    expect(memorySearchSpy).not.toHaveBeenCalled()
+    expect(assessConversationComplexity).not.toHaveBeenCalled()
+  })
+
+  test('never removes search to answer a current question after a tool error', async () => {
+    mockGenerateContent.mockRejectedValue(Object.assign(new Error('INTERNAL'), { status: 500 }))
+    expect(await chatWithBobo('今天有什麼新聞', 'tool_error')).toContain('無法確認')
+    expect(mockGenerateContent).toHaveBeenCalled()
+    for (const [request] of mockGenerateContent.mock.calls) {
+      expect(request.config.tools).toContainEqual({ googleSearch: {} })
+    }
   })
 
   test('checkImageNSFW should return false and reason when image is safe', async () => {
@@ -758,7 +872,7 @@ describe('Gemini Utility Tests', () => {
       ]
     })
 
-    const reply = await chatWithBobo('請解釋量子運算', 'user_semantic_search_test')
+    const reply = await chatWithBobo('請比較兩種量子運算架構', 'user_semantic_search_test')
 
     const request = JSON.stringify(mockGenerateContent.mock.calls[0][0])
     expect(request).toContain('googleSearch')
@@ -928,8 +1042,11 @@ describe('Gemini Utility Tests', () => {
   })
 
   test('chatWithBobo should execute functionCall, and exclude googleSearch from tools in the second loop call', async () => {
-    // Mock the first call to return a functionCall for get_stock_price
+    // Stock detection precedes the two tool-loop requests.
     mockGenerateContent
+      .mockResolvedValueOnce({
+        candidates: [{ content: { parts: [{ text: '{"isMentioningStock":false,"stocks":[]}' }] } }]
+      })
       .mockResolvedValueOnce({
         candidates: [
           {
@@ -970,18 +1087,14 @@ describe('Gemini Utility Tests', () => {
       displayName: 'Dell Technologies Inc.'
     } as any)
 
-    const reply = await chatWithBobo('哈囉', 'user_test_loop')
+    const reply = await chatWithBobo('查 DELL 股價', 'user_test_loop')
 
     expect(reply).toBe('DELL 的股價是 413.68 美元。')
 
-    // Expect mockGenerateContent to be called twice in chatWithBobo
-    expect(mockGenerateContent).toHaveBeenCalledTimes(2)
-
-    const firstCallArgs = mockGenerateContent.mock.calls[0][0]
-    const secondCallArgs = mockGenerateContent.mock.calls[1][0]
-
-    // First call should have googleSearch in tools
-    expect(firstCallArgs.config.tools).toContainEqual({ googleSearch: {} })
+    expect(mockGenerateContent).toHaveBeenCalledTimes(3)
+    const firstCallArgs = mockGenerateContent.mock.calls[1][0]
+    const secondCallArgs = mockGenerateContent.mock.calls[2][0]
+    expect(firstCallArgs.config.tools[0].functionDeclarations[0].name).toBe('get_stock_price')
 
     // Second call should NOT have googleSearch in tools
     expect(secondCallArgs.config.tools).not.toContainEqual({ googleSearch: {} })

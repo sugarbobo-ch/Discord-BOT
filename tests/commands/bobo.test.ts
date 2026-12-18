@@ -120,6 +120,32 @@ describe('BoboCommand Reply Tests', () => {
     }
   })
 
+  test('skips channel history and background memory for a standalone simple question', async () => {
+    mockMessage.reference = null
+    await boboCommand.execute(mockMessage, ['為什麼天空是藍色？'])
+    expect(getHybridContext).not.toHaveBeenCalled()
+    expect(updateMemoryInBackground).not.toHaveBeenCalled()
+    expect(chatWithBobo).toHaveBeenCalledOnce()
+  })
+
+  test('keeps the reply chain without downloading unrelated images for a text question', async () => {
+    const unrelated = {
+      ...mockRepliedMsg,
+      id: 'previous-image',
+      attachments: {
+        ...mockRepliedMsg.attachments,
+        filter: () => ({
+          size: 1,
+          first: () => ({ contentType: 'image/png', url: 'https://example.org/old.png' })
+        })
+      }
+    }
+    vi.mocked(getHybridContext).mockResolvedValueOnce([unrelated, mockRepliedMsg])
+    await boboCommand.execute(mockMessage, ['這句什麼意思？'])
+    expect(axios.get).not.toHaveBeenCalled()
+    expect(vi.mocked(chatWithBobo).mock.calls[0][2]).toContain(mockRepliedMsg.content)
+  })
+
   test('should fetch referenced message and weight it to 1.00 in text history', async () => {
     await boboCommand.execute(mockMessage, ['你好'])
 
@@ -349,6 +375,7 @@ describe('BoboCommand Reply Tests', () => {
             return Promise.resolve({ edit: vi.fn().mockResolvedValue(true) })
           })
         },
+        deferReply: vi.fn().mockImplementation(async () => { mockInteraction.deferred = true }),
         reply: vi.fn().mockResolvedValue(true),
         editReply: vi.fn().mockResolvedValue(true),
         followUp: vi.fn().mockResolvedValue(true)
@@ -360,7 +387,8 @@ describe('BoboCommand Reply Tests', () => {
 
       expect(mockInteraction.options.getString).toHaveBeenCalledWith('對話內容')
       expect(chatWithBobo).toHaveBeenCalled()
-      expect(mockInteraction.reply).toHaveBeenCalledWith(expect.stringContaining('這是波波的回答'))
+      expect(mockInteraction.deferReply).toHaveBeenCalledBefore(vi.mocked(chatWithBobo))
+      expect(mockInteraction.editReply).toHaveBeenCalledWith(expect.stringContaining('這是波波的回答'))
     })
   })
 })

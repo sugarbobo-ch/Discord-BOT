@@ -40,6 +40,7 @@
     "list:bg": "forever list",
     "test": "vitest run",
     "test:watch": "vitest",
+    "benchmark:planners": "tsx scripts/compare-complexity-planners.ts",
     "migrate": "tsc && node dist/scripts/migrate.js",
     "clear-old-mem": "tsc && node dist/scripts/clear-old-memory.js",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\""

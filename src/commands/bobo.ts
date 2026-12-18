@@ -6,6 +6,7 @@ import axios from 'axios'
 import { BOBO_DIALOGUE_SIGNATURE } from '../features/message'
 import { CommandContext } from '../utils/context'
 import {
+  chatRoute,
   classifyCallerIntent,
   shouldWriteMemoryCandidate,
   type ConversationRoutingResult
@@ -206,7 +207,8 @@ const safeEdit = async (
 
 const safeReplyContext = async (ctx: CommandContext, content: any): Promise<any> => {
   if (ctx.isInteraction) {
-    if (ctx.interaction!.replied || ctx.interaction!.deferred) {
+    if (ctx.interaction!.deferred && !ctx.interaction!.replied) return ctx.interaction!.editReply(content)
+    if (ctx.interaction!.replied) {
       return await ctx.interaction!.followUp(content)
     }
     return await ctx.interaction!.reply(content)
@@ -256,6 +258,7 @@ export class BoboCommand implements Command {
     const ctx = new CommandContext(interaction)
     const prompt = interaction.options.getString('對話內容') || ''
     const attachment = interaction.options.getAttachment('圖片')
+    await interaction.deferReply()
     await this.runBoboChat(ctx, prompt, attachment)
   }
 
@@ -310,12 +313,13 @@ export class BoboCommand implements Command {
     const callerIntent = classifyCallerIntent(finalPrompt, {
       addresseeIds: repliedMsg ? [repliedMsg.author.id] : []
     })
+    const route = chatRoute(finalPrompt, callerIntent)
     const conversationState: { routing: ConversationRoutingResult | null } = { routing: null }
     let typingInterval: NodeJS.Timeout | undefined
     try {
       // 在等待 AI 回應時顯示「正在輸入...」狀態
-      if (ctx.channel) {
-        await (ctx.channel as any).sendTyping()
+      if (!interaction && ctx.channel) {
+        void (ctx.channel as any).sendTyping().catch(() => {})
         typingInterval = setInterval(() => {
           ;(ctx.channel as any).sendTyping().catch((err: any) => {
             console.error('Failed to send typing indicator:', err.message)
@@ -415,7 +419,8 @@ export class BoboCommand implements Command {
       const historyImagesPayload: { buffer: Buffer; mimeType: string; description?: string }[] = []
 
       const historyTarget = message || interaction
-      if (historyTarget && ctx.channel && ctx.channel.isTextBased()) {
+      const needsHistory = route.history || !!message?.reference || !!image
+      if (needsHistory && historyTarget && ctx.channel && ctx.channel.isTextBased()) {
         try {
           // 4. 取得混合式上下文 (包含最近的頻道訊息與顯式回覆鏈)
           const hybridMsgs = await getHybridContext(historyTarget, limit, 5, {
@@ -432,7 +437,7 @@ export class BoboCommand implements Command {
             const nowSeconds = Math.floor(Date.now() / 1000)
 
             // 1. 先從最新往舊尋找最多 3 張圖片，將其下載
-            const MAX_HISTORY_IMAGES = 3
+            const MAX_HISTORY_IMAGES = image || route.images ? 3 : 0
             const imagesToDownload: { msgId: string; url: string }[] = []
 
             // 如果當前訊息有圖片附件，但主圖被回覆訊息的圖片佔用，則當前訊息圖片優先當作最優先/最新的歷史圖片
@@ -730,8 +735,8 @@ export class BoboCommand implements Command {
               } else {
                 statusMessage = await safeEditContext(statusMessage, ctx, statusText)
               }
-              if (ctx.channel) {
-                await (ctx.channel as any).sendTyping().catch((err: any) => {
+              if (!interaction && ctx.channel) {
+                void (ctx.channel as any).sendTyping().catch((err: any) => {
                   console.error('Failed to send typing indicator after status update:', err.message)
                 })
               }
@@ -742,13 +747,14 @@ export class BoboCommand implements Command {
           currentAuthorName,
           {
             threadId: conversationRouting?.threadId,
-            intent: callerIntent
+            intent: callerIntent,
+            route
           },
           evidenceBlocks
         )
       )
 
-      if (shouldWriteMemoryCandidate(finalPrompt, callerIntent)) {
+      if (route.writeMemory && shouldWriteMemoryCandidate(finalPrompt, callerIntent)) {
         updateMemoryInBackground(ctx.user.id, currentAuthorName, finalPrompt, reply, {
           kind: 'profile',
           subjectUserId: ctx.user.id,
@@ -809,10 +815,8 @@ export class BoboCommand implements Command {
       console.error('Error in BoboCommand:', error.message)
       await safeReplyContext(ctx, '波波出錯了，無法回應。')
     } finally {
-      if (typingInterval) {
-        clearInterval(typingInterval)
-      }
-      if (ctx.channel) {
+      if (typingInterval) clearInterval(typingInterval)
+      if (typingInterval && ctx.channel) {
         try {
           const dummy = await (ctx.channel as any).send({ content: '\u200B' })
           await dummy.delete().catch(() => {})

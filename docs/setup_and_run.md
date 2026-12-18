@@ -41,6 +41,8 @@
 * **token**: 前往 [Discord Developer Portal](https://discord.com/developers/applications) 建立您的 Bot，並複製 Token。
 * **backupChannelId**: 用於備份日誌的文字頻道 ID。
 * **geminiApiKey / geminiApiKeyNew / geminiApiKeys**: 填入前往 Google AI Studio 申請的 Gemini API Key。支援設置單一或多個 Key 作為負載均衡與限流自動輪詢 (Key Rotation)。您也可以使用環境變數 `GEMINI_API_KEY` 或 `GEMINI_API_KEYS` (逗號分隔) 來傳遞 API Key。
+* **Groq 多模型備援** 在專案根目錄的 `.env` 另起一行設定 `GROQ_API_KEY`，或使用同名環境變數。啟用後，短聊天優先使用 GPT-OSS 20B，文字問答與 Tavily 摘要優先使用 Qwen 3.8 27B，深入分析優先使用 Gemma。切換時會將該次必要的提示、對話脈絡或搜尋摘錄傳給備援供應商。圖片、股票工具及 Google Search 專用請求仍需 Google 金鑰。未設定 Groq 時沿用 Google 流程。使用免費帳戶時，遇到用量上限會暫停該模型並嘗試下一個模型。
+* **時事查證** 預設使用現有模型的 Google Search，模型或方案缺少搜尋支援、未回傳逐段來源或查詢逾時時，波波會回覆無法確認。可在專案根目錄的 `.env` 設定 `TAVILY_API_KEY` 改用 Tavily，程序環境變數優先，每次時事查詢送出一次 basic 搜尋，只傳送去除 Discord 提及的問題文字。使用免費方案時請關閉隨用隨付。一般聊天、翻譯與改寫會略過搜尋。
 * **chatMemoryLimit**: 設定 AI 聊天讀取的頻道歷史訊息數量上限，預設為 `10`。
 
 ### 步驟 C. 建立/遷移 SQLite 資料庫

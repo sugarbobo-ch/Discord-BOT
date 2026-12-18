@@ -3,7 +3,8 @@ export interface GoogleSearchSource {
   url: string
 }
 
-function isSafeWebUrl(value: string): boolean {
+export function isSafeWebUrl(value: string): boolean {
+  if (!value || /[<>\s]/.test(value)) return false
   try {
     const url = new URL(value)
     return url.protocol === 'https:' || url.protocol === 'http:'
