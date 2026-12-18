@@ -316,6 +316,7 @@ export class BoboCommand implements Command {
     const route = chatRoute(finalPrompt, callerIntent)
     const conversationState: { routing: ConversationRoutingResult | null } = { routing: null }
     let typingInterval: NodeJS.Timeout | undefined
+    let statusMessage: any = null
     try {
       // 在等待 AI 回應時顯示「正在輸入...」狀態
       if (!interaction && ctx.channel) {
@@ -702,7 +703,6 @@ export class BoboCommand implements Command {
         ]
       }
 
-      let statusMessage: any = null
       const currentAuthorName = ctx.member?.displayName || ctx.user.username
       const conversationRouting = conversationState.routing
 
@@ -813,7 +813,11 @@ export class BoboCommand implements Command {
       }
     } catch (error: any) {
       console.error('Error in BoboCommand:', error.message)
-      await safeReplyContext(ctx, '波波出錯了，無法回應。')
+      if (statusMessage) {
+        await safeEditContext(statusMessage, ctx, '波波出錯了，無法回應。')
+      } else {
+        await safeReplyContext(ctx, '波波出錯了，無法回應。')
+      }
     } finally {
       if (typingInterval) clearInterval(typingInterval)
       if (typingInterval && ctx.channel) {

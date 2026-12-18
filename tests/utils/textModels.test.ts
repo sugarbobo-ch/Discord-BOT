@@ -119,3 +119,24 @@ test('does not send a blocked response to another model', async () => {
   expect(post).toHaveBeenCalledOnce()
   expect(google).not.toHaveBeenCalled()
 })
+
+test('routes flat-text JSON classification to Groq with json_object response_format', async () => {
+  await generateContentWithPolicy({
+    operation: 'classification',
+    textMode: 'quick',
+    request: {
+      contents: [{ text: 'system json prompt' }, { text: '台積電股價' }],
+      config: { responseMimeType: 'application/json' }
+    }
+  })
+  expect(post).toHaveBeenCalledOnce()
+  expect(post.mock.calls[0][1]).toMatchObject({
+    model: 'openai/gpt-oss-20b',
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: 'system json prompt' },
+      { role: 'user', content: '台積電股價' }
+    ]
+  })
+  expect(google).not.toHaveBeenCalled()
+})

@@ -106,7 +106,13 @@ export async function generateContentWithPolicy(
     `[Thinking Policy] operation=${input.operation} level=${decision.level} reason=${decision.reason}`
   )
   const request = withThinkingLevel(input.request, decision.level)
-  if (runtime === defaultRuntime && input.operation === 'conversation' && input.textMode) {
+  if (
+    runtime === defaultRuntime &&
+    (input.operation === 'conversation' ||
+      input.operation === 'classification' ||
+      input.operation === 'stock_analysis') &&
+    input.textMode
+  ) {
     const parts = plainTextParts(request)
     const key = parts && providerKey('GROQ_API_KEY')
     if (parts && key) return generateText(input.textMode, request, parts, key)

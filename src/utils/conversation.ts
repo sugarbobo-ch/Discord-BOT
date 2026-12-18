@@ -181,13 +181,47 @@ const RECENT =
   /今天|今日|明天|昨天|昨晚|今晚|現在|目前|剛剛|剛才|最近|近期|這[週周個月]|本週|今年|這幾天|近況/
 const SOCIAL =
   /(?:你|我|大家)(?:剛才|剛剛)(?:看到|看見|說|講|問|聊)|吃飽|吃了沒|在幹嘛|在做什麼|過得怎|心情|你好嗎|陪我聊|你忙|你在嗎|我喜歡|我覺得|天氣(?:真的|真|很|好好)/
+const BOT_OR_SELF_CHAT =
+  /(?:^|[，,、\s])你(?:現在|目前|今天|最近|剛剛|剛才|已經|升級|改版|用|是|變|會|能|有|好嗎|還好)|(?:你是|波波是)(?:什麼|哪個|哪款|啥)(?:模型|版本|AI|ai)|(?:我|我們)(?:今天|今晚|明天|現在|最近|這幾天)(?:要|該)?(?:吃什麼|做什麼|幹嘛|怎麼辦|去哪|好累|睡不好|要不要)|^(?:今天|今晚|明天|中午|晚上)?(?:要)?吃什麼[？?！!。]*$/i
+const BROAD_MARKET =
+  /美股|台股|大盤|股市|那斯達克|納斯達克|道瓊|標普|費半|加權指數|日股|韓股|陸股|港股/i
+const MARKET_EVENT_QUERY =
+  /為什麼|為何|怎麼|發生什麼|原因|新聞|消息|大漲|大跌|暴漲|暴跌|V轉|V了|翻紅|翻黑|崩|噴|反彈|跳水|拉回|重挫|狂飆/i
 const NO_SEARCH = /(?:不要|不用|別|禁止)(?:再)?(?:上網|連網|搜尋|查網路)|do not search/i
 
-function hasStockContext(text: string, entityKeys: string[]): boolean {
-  if (FINANCIAL_CONTEXT.test(text)) return true
-  const subject = text
+function cleanStockSubject(text: string): string {
+  return text
     .replace(/^(波波|bobo)\s*[,，:：]?\s*/i, '')
     .replace(/(?<![買賣多空砍])\s*[,，]?\s*(波波|bobo)[?？!！.。]*$/i, '')
+}
+
+function hasSpecificStockTarget(text: string, entityKeys: string[]): boolean {
+  const subject = cleanStockSubject(text)
+  if (!subject || /手機|平板|筆電|iPhone|航班|機票|水果|食譜|糕點/i.test(subject)) return false
+  if (Object.hasOwn(taiwanStockMap, subject) || Object.hasOwn(COMMON_STOCK_MAP, subject))
+    return true
+  const ticker = entityKeys.some(
+    key =>
+      key.startsWith('stock:') &&
+      !/^(?:NBA|MLB|NHL|NFL|LOL|GPT|CPU|GPU|USD|TWD|JPY|EUR|BTC|ETH|UFC|FIFA|FGO|CSGO|ETF|ADR)$/.test(
+        key.slice(6)
+      )
+  )
+  if (ticker) return true
+  if (/台積|聯發|仁寶|鴻海|緯穎|群創|聯電|日月光|南亞科|緯創|華邦電|欣興|美光|輝達/.test(subject))
+    return true
+  const upper = subject.toUpperCase()
+  return [COMMON_STOCK_MAP, NICKNAME_MAP, taiwanStockMap].some(map =>
+    Object.keys(map).some(name => name.length >= 2 && upper.includes(name.toUpperCase()))
+  )
+}
+
+function hasStockContext(text: string, entityKeys: string[]): boolean {
+  if (BROAD_MARKET.test(text) && MARKET_EVENT_QUERY.test(text) && !hasSpecificStockTarget(text, entityKeys)) {
+    return false
+  }
+  if (FINANCIAL_CONTEXT.test(text)) return true
+  const subject = cleanStockSubject(text)
   if (!subject || /手機|平板|筆電|iPhone|航班|機票|水果|食譜|糕點/i.test(subject)) return false
   if (Object.hasOwn(taiwanStockMap, subject) || Object.hasOwn(COMMON_STOCK_MAP, subject))
     return true
@@ -366,11 +400,23 @@ export function classifyCallerIntent(
   const isCorrection = !transform && !live && CORRECTION_PATTERN.test(normalized)
   const isMemoryQuestion = !transform && MEMORY_PATTERN.test(normalized)
   const news = NEWS.test(normalized)
-  const isStockFact = !transform && !news && hasStockContext(normalized, entityKeys)
+  const broadMarketEvent =
+    !transform &&
+    BROAD_MARKET.test(normalized) &&
+    MARKET_EVENT_QUERY.test(normalized) &&
+    !hasSpecificStockTarget(normalized, entityKeys)
+  const isStockFact = !transform && !news && !broadMarketEvent && hasStockContext(normalized, entityKeys)
   const isStockAnalysis = isStockFact && STOCK_ANALYSIS_PATTERN.test(normalized)
+  const botOrSelfChat =
+    BOT_OR_SELF_CHAT.test(normalized) &&
+    !NEWS.test(normalized) &&
+    !SEARCH_REQUEST.test(normalized) &&
+    !broadMarketEvent
   const current =
     !transform &&
-    (live ||
+    !botOrSelfChat &&
+    (broadMarketEvent ||
+      live ||
       (RECENT.test(normalized) &&
         !SOCIAL.test(normalized) &&
         /誰|什麼|幾度|多少|如何|怎樣|怎麼|哪|有沒有|嗎|地震|颱風|賽事|發生|更新|版本|消息|進展|情況|價格|天氣|新遊戲|上映|結果|動態|[?？]/.test(

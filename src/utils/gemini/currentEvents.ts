@@ -14,12 +14,17 @@ interface Result extends GoogleSearchSource {
 }
 
 async function searchWeb(prompt: string, key: string, signal: AbortSignal): Promise<Result[]> {
-  const news = /新聞|時事|快訊|頭條/.test(prompt)
+  const market = /美股|台股|大盤|股市|那斯達克|納斯達克|道瓊|標普|費半|加權指數/.test(prompt)
+  const news = market || /新聞|時事|快訊|頭條/.test(prompt)
   const day = /今天|今日|剛剛/.test(prompt)
+  const cleanQuery = prompt
+    .replace(/<[@#][^>]+>/g, '')
+    .replace(/V了/gi, 'V轉 反彈 最新新聞')
+    .trim()
   const { data } = await axios.post(
     'https://api.tavily.com/search',
     {
-      query: prompt.replace(/<[@#][^>]+>/g, '').trim(),
+      query: cleanQuery,
       search_depth: 'basic',
       max_results: 4,
       include_published_date: true,

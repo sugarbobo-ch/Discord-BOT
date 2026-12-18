@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  classifyCallerIntent,
   extractConversationEntityKeys,
   extractMentionUserIds,
   routeConversation,
@@ -89,5 +90,14 @@ describe('conversation router', () => {
       content: '6515 的目標價'
     })
     expect(score.total).toBeLessThan(matchingScore.total)
+  })
+
+  test('keeps bot-directed chat out of current_events and routes broad market news to current_events', () => {
+    expect(classifyCallerIntent('你現在升級了，升級到我不知道你是什麼模型').intent).toBe('casual_chat')
+    expect(classifyCallerIntent('你現在是什麼模型？').intent).toBe('casual_chat')
+    expect(classifyCallerIntent('美股為什麼V了').intent).toBe('current_events')
+    expect(classifyCallerIntent('台股今天怎麼崩了').intent).toBe('current_events')
+    expect(classifyCallerIntent('台積電股價').intent).toBe('ask_stock_fact')
+    expect(classifyCallerIntent('美股 NVDA 怎麼看').intent).toBe('ask_analysis')
   })
 })

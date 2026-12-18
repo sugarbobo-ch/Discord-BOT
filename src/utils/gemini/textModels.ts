@@ -16,16 +16,27 @@ const cooldown = new Map<string, number>()
 
 // Do not convert images, function results, or tool-dependent requests to plain text.
 export function plainTextParts(request: any): string[] | undefined {
+  if (request.config?.tools?.length || !Array.isArray(request.contents) || !request.contents.length)
+    return
+  const flatParts = request.contents.every(
+    (p: any) =>
+      p &&
+      typeof p.text === 'string' &&
+      !p.parts &&
+      !p.inlineData &&
+      !p.functionCall &&
+      !p.functionResponse
+  )
+  if (flatParts) return request.contents.map((p: any) => p.text)
   const parts = request.contents?.[0]?.parts
-  if (request.contents?.length !== 1 || !Array.isArray(parts) || !parts.length) return
+  if (request.contents.length !== 1 || !Array.isArray(parts) || !parts.length) return
   if (
-    request.config?.tools?.length ||
     parts.some(
-      p => typeof p.text !== 'string' || p.inlineData || p.functionCall || p.functionResponse
+      (p: any) => typeof p.text !== 'string' || p.inlineData || p.functionCall || p.functionResponse
     )
   )
     return
-  return parts.map(p => p.text)
+  return parts.map((p: any) => p.text)
 }
 
 async function groq(
@@ -33,7 +44,8 @@ async function groq(
   key: string,
   parts: string[],
   signal: AbortSignal,
-  mode: TextMode
+  mode: TextMode,
+  jsonMode = false
 ) {
   const messages = parts.map((content, index) => ({
     role: index === 0 && parts.length > 1 ? 'system' : 'user',
@@ -46,6 +58,7 @@ async function groq(
       messages,
       reasoning_effort: model === QUICK ? 'low' : mode === 'analysis' ? 'low' : 'none',
       ...(model === QUICK ? { include_reasoning: false } : { reasoning_format: 'hidden' }),
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       max_completion_tokens: mode === 'analysis' ? 2048 : 1200
     },
     { headers: { Authorization: 'Bearer ' + key }, signal, maxRedirects: 0 }
@@ -71,8 +84,9 @@ export async function generateText(mode: TextMode, request: any, parts: string[]
     const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal
     const started = Date.now()
     try {
+      const jsonMode = request.config?.responseMimeType === 'application/json'
       const result = await withTimeout(async () => {
-        if (model !== MODEL_NAME) return groq(model, key, parts, signal, mode)
+        if (model !== MODEL_NAME) return groq(model, key, parts, signal, mode, jsonMode)
         return getAiClient().models.generateContent({
           ...request,
           config: { ...request.config, abortSignal: signal }

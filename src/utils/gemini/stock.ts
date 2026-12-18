@@ -43,6 +43,7 @@ export const detectStocksWithAI = async (
   try {
     const response = await generateContentWithPolicy({
       operation: 'classification',
+      textMode: 'quick',
       request: {
         model: MODEL_NAME,
         contents: [
@@ -71,14 +72,16 @@ export const detectStocksWithAI = async (
           }
         ],
         config: {
-          responseMimeType: 'application/json'
+          responseMimeType: 'application/json',
+          abortSignal: AbortSignal.timeout(8000)
         }
       }
     })
 
     const resultText = getResponseText(response)
     if (resultText) {
-      const result = JSON.parse(resultText)
+      const cleaned = resultText.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()
+      const result = JSON.parse(cleaned)
       const analysis: StockAnalysisResult = {
         isMentioningStock: !!result.isMentioningStock,
         stocks: Array.isArray(result.stocks) ? result.stocks : []

@@ -49,6 +49,7 @@ export async function researchRecentStockEvents(
           }
         ],
         config: {
+          abortSignal: AbortSignal.timeout(10000),
           tools: [{ googleSearch: {} }],
           toolConfig: {
             includeServerSideToolInvocations: true
